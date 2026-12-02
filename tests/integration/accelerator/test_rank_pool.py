@@ -94,6 +94,36 @@ def test_a_pool_rank_destroys_the_process_group_that_a_test_body_left(tmp_path):
     )
 
 
+
+class _CyclicArgument:
+    def __init__(self):
+        self.owner = self
+
+
+def _remember_cyclic_argument(rank, world_size, init_method, argument):
+    import weakref
+    import torch
+
+    global _argument_ref, _tensor_ref
+    argument.tensor = torch.ones(1, device=f"cuda:{rank}")
+    _argument_ref = weakref.ref(argument)
+    _tensor_ref = weakref.ref(argument.tensor)
+
+
+def _check_cyclic_argument_was_released(rank, world_size, init_method):
+    assert _argument_ref() is None
+    assert _tensor_ref() is None
+
+
+def test_a_pool_rank_collects_cyclic_arguments_and_their_tensors(tmp_path):
+    spawn_accelerator_ranks(
+        _remember_cyclic_argument, tmp_path, world_size=1, timeout=300, args=(_CyclicArgument(),)
+    )
+    # The next call replaces the previous argument tuple, then runs the state reset.
+    _pid_of_rank_0(tmp_path, "after-cycle")
+    spawn_accelerator_ranks(_check_cyclic_argument_was_released, tmp_path, world_size=1, timeout=300)
+
+
 def _write_output(rank, world_size, init_method):
     print(f"stdout of rank {rank}")
     os.write(2, f"stderr of rank {rank}\n".encode())
