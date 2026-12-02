@@ -94,7 +94,6 @@ def test_a_pool_rank_destroys_the_process_group_that_a_test_body_left(tmp_path):
     )
 
 
-
 class _CyclicArgument:
     def __init__(self):
         self.owner = self
@@ -116,9 +115,7 @@ def _check_cyclic_argument_was_released(rank, world_size, init_method):
 
 
 def test_a_pool_rank_collects_cyclic_arguments_and_their_tensors(tmp_path):
-    spawn_accelerator_ranks(
-        _remember_cyclic_argument, tmp_path, world_size=1, timeout=300, args=(_CyclicArgument(),)
-    )
+    spawn_accelerator_ranks(_remember_cyclic_argument, tmp_path, world_size=1, timeout=300, args=(_CyclicArgument(),))
     # The next call replaces the previous argument tuple, then runs the state reset.
     _pid_of_rank_0(tmp_path, "after-cycle")
     spawn_accelerator_ranks(_check_cyclic_argument_was_released, tmp_path, world_size=1, timeout=300)

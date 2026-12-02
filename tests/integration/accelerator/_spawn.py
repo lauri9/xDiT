@@ -362,7 +362,7 @@ def _serve(rank, parent_pid, task_queue, result_queue):
         try:
             if not imports_frozen:
                 import gc
-                import torch._dynamo
+                import torch._dynamo  # noqa: F401 - Load permanent imports before the freeze.
 
                 # These imports stay for the life of the rank. Keep them out of later
                 # collections. Unpickle the test only after this, so its objects stay tracked.
