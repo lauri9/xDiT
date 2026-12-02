@@ -34,6 +34,10 @@ def _fail_on_rank_1(rank, world_size, init_method):
     torch.cuda.synchronize()
 
 
+def _return_when_ready(rank, world_size, init_method):
+    pass
+
+
 def _wait_forever(rank, world_size, init_method):
     while True:
         time.sleep(1)
@@ -106,8 +110,12 @@ def test_a_failed_rank_that_does_not_exit_is_stopped_without_a_stack_dump(tmp_pa
 
 @pytest.mark.parametrize("fresh_ranks", _FRESH_AND_POOL)
 def test_a_rank_stopped_at_the_timeout_writes_its_stacks(tmp_path, capfd, fresh_ranks):
+    if not fresh_ranks:
+        # Wait for startup and the first reset before testing the timeout of a ready rank.
+        spawn_accelerator_ranks(_return_when_ready, tmp_path, world_size=1, timeout=300)
+    timeout = 20 if fresh_ranks else 3
     with pytest.raises(pytest.fail.Exception) as failure:
-        spawn_accelerator_ranks(_wait_forever, tmp_path, world_size=1, timeout=20, fresh_ranks=fresh_ranks)
+        spawn_accelerator_ranks(_wait_forever, tmp_path, world_size=1, timeout=timeout, fresh_ranks=fresh_ranks)
 
     assert "stopped ranks [0]" in str(failure.value)
     assert "at the timeout" in str(failure.value)
