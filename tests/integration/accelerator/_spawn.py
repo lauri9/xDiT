@@ -342,6 +342,7 @@ def _write_output(paths):
 def _serve(rank, parent_pid, task_queue, result_queue):
     faulthandler.register(signal.SIGUSR1, all_threads=True)
     _exit_with_parent(parent_pid)
+    imports_frozen = False
     while True:
         try:
             task = task_queue.get(timeout=_PARENT_CHECK_INTERVAL)
@@ -359,6 +360,15 @@ def _serve(rank, parent_pid, task_queue, result_queue):
         _set_rank_environment(rank, world_size)
         error = None
         try:
+            if not imports_frozen:
+                import gc
+                import torch._dynamo
+
+                # These imports stay for the life of the rank. Keep them out of later
+                # collections. Unpickle the test only after this, so its objects stay tracked.
+                gc.collect()
+                gc.freeze()
+                imports_frozen = True
             worker, init_method, args = pickle.loads(payload)
             worker(rank, world_size, init_method, *args)
         except BaseException:
