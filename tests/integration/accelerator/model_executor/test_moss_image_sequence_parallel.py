@@ -97,13 +97,25 @@ def _run(directory, ulysses, cfg, backend, compiled):
     return torch.load(output_path)
 
 
+@pytest.fixture(scope="module")
+def one_gpu_output(tmp_path_factory):
+    """Run the fixed one-GPU reference once for each attention backend."""
+    outputs = {}
+
+    def get(backend):
+        if backend not in outputs:
+            outputs[backend] = _run(tmp_path_factory.mktemp("one-gpu"), 1, 1, backend, False)
+        return outputs[backend]
+
+    return get
+
+
 @pytest.mark.parametrize("compiled", [False, True], ids=["eager", "reduce-overhead"])
 @pytest.mark.parametrize("ulysses, cfg", [(4, 1), (4, 2)], ids=["u4", "u4-cfg2"])
 @pytest.mark.parametrize("backend", ["AITER", "SDPA_EFFICIENT"] if torch.version.hip else ["SDPA_EFFICIENT"])
-def test_sequence_parallel_matches_one_gpu(tmp_path, backend, ulysses, cfg, compiled):
-    (tmp_path / "ref").mkdir()
+def test_sequence_parallel_matches_one_gpu(tmp_path, one_gpu_output, backend, ulysses, cfg, compiled):
     (tmp_path / "sp").mkdir()
-    reference = _run(tmp_path / "ref", 1, 1, backend, False)
+    reference = one_gpu_output(backend)
     parallel = _run(tmp_path / "sp", ulysses, cfg, backend, compiled)
     for name, expected in reference.items():
         error = (parallel[name] - expected).norm() / expected.norm()
