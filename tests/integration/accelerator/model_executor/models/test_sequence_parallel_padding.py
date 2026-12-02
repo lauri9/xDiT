@@ -426,7 +426,8 @@ _PARITY_CASES = [
 
 
 @pytest.mark.multi_gpu
-@pytest.mark.parametrize("model, ulysses, tokens", _PARITY_CASES)
+# Keep compatible topologies together so the harness can reuse their groups.
+@pytest.mark.parametrize("model, ulysses, tokens", sorted(_PARITY_CASES, key=lambda case: case.values[1]))
 def test_ulysses_matches_single_device(accelerator_ranks, model, ulysses, tokens):
     accelerator_ranks(
         _parity_worker,

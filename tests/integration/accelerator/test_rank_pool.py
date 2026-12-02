@@ -218,8 +218,12 @@ def _declared_parallel_collective(rank, world_size, init_method, ulysses, ring, 
 def test_declared_groups_are_reused_with_fresh_runtime_state(tmp_path):
     for same_group in (None, True):
         spawn_accelerator_ranks(
-            _declared_parallel_collective, tmp_path, world_size=2, timeout=60,
-            args=(2, 1, same_group), model_parallel={"ulysses_degree": 2},
+            _declared_parallel_collective,
+            tmp_path,
+            world_size=2,
+            timeout=60,
+            args=(2, 1, same_group),
+            model_parallel={"ulysses_degree": 2},
         )
     spawn_accelerator_ranks(_check_that_no_process_group_is_left, tmp_path, world_size=2, timeout=60)
 
@@ -228,8 +232,12 @@ def test_declared_groups_are_reused_with_fresh_runtime_state(tmp_path):
 def test_a_topology_change_releases_every_previous_rank(tmp_path):
     for index, (world_size, ulysses, ring) in enumerate(((2, 2, 1), (1, 1, 1), (2, 1, 2), (2, 2, 1))):
         spawn_accelerator_ranks(
-            _declared_parallel_collective, tmp_path, world_size=world_size, timeout=60,
-            init_filename=f"topology-{index}", args=(ulysses, ring, None if index == 0 else False),
+            _declared_parallel_collective,
+            tmp_path,
+            world_size=world_size,
+            timeout=60,
+            init_filename=f"topology-{index}",
+            args=(ulysses, ring, None if index == 0 else False),
             model_parallel={"ulysses_degree": ulysses, "ring_degree": ring},
         )
     spawn_accelerator_ranks(_check_that_no_process_group_is_left, tmp_path, world_size=2, timeout=60)
@@ -238,8 +246,13 @@ def test_a_topology_change_releases_every_previous_rank(tmp_path):
 @pytest.mark.multi_gpu
 def test_declared_groups_also_work_with_fresh_ranks(tmp_path):
     spawn_accelerator_ranks(
-        _declared_parallel_collective, tmp_path, world_size=2, timeout=60,
-        args=(2, 1, None), model_parallel={"ulysses_degree": 2}, fresh_ranks=True,
+        _declared_parallel_collective,
+        tmp_path,
+        world_size=2,
+        timeout=60,
+        args=(2, 1, None),
+        model_parallel={"ulysses_degree": 2},
+        fresh_ranks=True,
     )
 
 
@@ -256,7 +269,10 @@ def _fail_in_declared_group(rank, world_size, init_method):
 def test_a_failed_declared_group_is_discarded(tmp_path):
     with pytest.raises(pytest.fail.Exception, match="the declared group fails on purpose") as failure:
         spawn_accelerator_ranks(
-            _fail_in_declared_group, tmp_path, world_size=2, timeout=60,
+            _fail_in_declared_group,
+            tmp_path,
+            world_size=2,
+            timeout=60,
             model_parallel={"ulysses_degree": 2},
         )
     assert "after a rank failed" in str(failure.value)

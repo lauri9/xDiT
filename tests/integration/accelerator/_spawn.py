@@ -10,8 +10,8 @@ bodies of the session. Each rank imports once, then runs each test body that the
 parent sends. A test with world size N runs on ranks 0 to N-1. After each test
 body that passes, a rank resets the compile and runtime state. Ordinary calls
 also reset distributed state; declared model-parallel groups can stay until
-the topology changes. After each
-test body, a rank restores its environment and working directory. The parent
+the topology changes. After each test body, a rank restores its environment
+and working directory. The parent
 replaces the pool after a failure or timeout. With ``fresh_ranks=True`` or
 ``XFUSER_TEST_FRESH_RANKS=1``, each test spawns new ranks, and they exit after
 the test body.
@@ -71,7 +71,15 @@ def _require_devices(world_size):
 
 
 def spawn_accelerator_ranks(
-    worker, tmp_path, *, world_size, timeout=600, init_filename="dist-init", args=(), fresh_ranks=False, model_parallel=None
+    worker,
+    tmp_path,
+    *,
+    world_size,
+    timeout=600,
+    init_filename="dist-init",
+    args=(),
+    fresh_ranks=False,
+    model_parallel=None,
 ):
     """Run ``worker(rank, world_size, init_method, *args)`` on ``world_size`` ranks. Fail the test if a rank fails.
 
@@ -97,11 +105,18 @@ def spawn_accelerator_ranks(
     init_method = f"file://{tmp_path / init_filename}"
     if not fresh_ranks and os.environ.get("XFUSER_TEST_FRESH_RANKS") != "1":
         _run_in_pool(
-            torch, worker, init_method, world_size, timeout, args,
-            tmp_path / f"{init_filename}-output", model_parallel,
+            torch,
+            worker,
+            init_method,
+            world_size,
+            timeout,
+            args,
+            tmp_path / f"{init_filename}-output",
+            model_parallel,
         )
         return
 
+    deadline = time.monotonic() + timeout
     if _pool is not None:
         details = _pool.release(timeout, tmp_path / f"{init_filename}-release")
         if details:
@@ -118,7 +133,6 @@ def spawn_accelerator_ranks(
         )
         for rank in range(world_size)
     ]
-    deadline = time.monotonic() + timeout
     for process in processes:
         process.start()
     results = _wait_for_ranks(processes, result_queue, deadline)
@@ -257,8 +271,10 @@ def _run_in_pool(torch, worker, init_method, world_size, timeout, args, output_d
 def close_pool(timeout=10):
     global _pool
     if _pool is not None:
-        _pool.close(timeout)
-        _pool = None
+        try:
+            _pool.close(timeout)
+        finally:
+            _pool = None
 
 
 def pool_starts():
@@ -293,8 +309,12 @@ class RankPool:
         if model_parallel is not None:
             worker = _ModelParallelWorker(worker, dict(model_parallel))
         details = self._run_task(
-            worker, init_method, world_size, args,
-            max(0, deadline - time.monotonic()), output_dir,
+            worker,
+            init_method,
+            world_size,
+            args,
+            max(0, deadline - time.monotonic()),
+            output_dir,
             keep_model_parallel=model_parallel is not None,
         )
         if not details:
@@ -391,6 +411,8 @@ class _ModelParallelWorker:
         self.cleanup = cleanup
 
     def __call__(self, rank, world_size, init_method, *args):
+        import torch.distributed as dist
+
         from xfuser.core.distributed import parallel_state
 
         parallel_state.init_distributed_environment(
@@ -398,8 +420,9 @@ class _ModelParallelWorker:
         )
         if not parallel_state.model_parallel_is_initialized():
             parallel_state.initialize_model_parallel(**self.configuration)
+        world = dist.group.WORLD
         self.worker(rank, world_size, init_method, *args)
-        if not parallel_state.model_parallel_is_initialized():
+        if not parallel_state.model_parallel_is_initialized() or dist.group.WORLD is not world:
             raise RuntimeError("The worker destroyed groups owned by the test harness")
         if self.cleanup:
             _reset_rank_state()

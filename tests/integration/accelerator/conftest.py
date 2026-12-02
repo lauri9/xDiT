@@ -11,7 +11,9 @@ _ACCELERATOR_ROOT = Path(__file__).resolve().parent
 def accelerator_ranks(tmp_path):
     """Run a test body on NCCL/RCCL ranks for one multi-GPU test. See ``spawn_accelerator_ranks``."""
 
-    def launch(worker, *, world_size, timeout=600, init_filename="dist-init", args=(), fresh_ranks=False, model_parallel=None):
+    def launch(
+        worker, *, world_size, timeout=600, init_filename="dist-init", args=(), fresh_ranks=False, model_parallel=None
+    ):
         spawn_accelerator_ranks(
             worker,
             tmp_path,
