@@ -8,7 +8,9 @@ Allow ten minutes by default: cold imports on a slow filesystem took 388 s (#817
 By default, one ``RankPool`` with a rank for each visible device runs the test
 bodies of the session. Each rank imports once, then runs each test body that the
 parent sends. A test with world size N runs on ranks 0 to N-1. After each test
-body that passes, a rank resets the distributed and compile state. After each
+body that passes, a rank resets the compile and runtime state. Ordinary calls
+also reset distributed state; declared model-parallel groups can stay until
+the topology changes. After each
 test body, a rank restores its environment and working directory. The parent
 replaces the pool after a failure or timeout. With ``fresh_ranks=True`` or
 ``XFUSER_TEST_FRESH_RANKS=1``, each test spawns new ranks, and they exit after
@@ -86,7 +88,11 @@ def spawn_accelerator_ranks(
     The worker must not create or destroy groups. Compatible calls reuse the groups;
     a topology change, an ordinary call, or pool shutdown destroys them on every
     participating rank. Runtime state, graphs, and transport buffers reset per call.
+    Pipeline parallelism greater than one requires ordinary calls, because its
+    coordinator also owns per-test send and receive state.
     """
+    if model_parallel is not None and model_parallel.get("pipeline_parallel_degree", 1) != 1:
+        raise ValueError("Retained test groups require pipeline_parallel_degree=1")
     torch = _require_devices(world_size)
     init_method = f"file://{tmp_path / init_filename}"
     if not fresh_ranks and os.environ.get("XFUSER_TEST_FRESH_RANKS") != "1":
@@ -393,6 +399,8 @@ class _ModelParallelWorker:
         if not parallel_state.model_parallel_is_initialized():
             parallel_state.initialize_model_parallel(**self.configuration)
         self.worker(rank, world_size, init_method, *args)
+        if not parallel_state.model_parallel_is_initialized():
+            raise RuntimeError("The worker destroyed groups owned by the test harness")
         if self.cleanup:
             _reset_rank_state()
 
