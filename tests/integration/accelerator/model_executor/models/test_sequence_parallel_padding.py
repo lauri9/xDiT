@@ -20,13 +20,7 @@ import torch
 from xfuser.config.args import xFuserArgs
 from xfuser.core.distributed import (
     get_runtime_state,
-    init_distributed_environment,
-    initialize_model_parallel,
     initialize_runtime_state,
-)
-from xfuser.core.distributed.parallel_state import (
-    destroy_distributed_environment,
-    destroy_model_parallel,
 )
 from xfuser.model_executor.layers.transposed_linear import transpose_plain_linears
 
@@ -309,15 +303,7 @@ class _Pipeline:
         self.transformer = transformer
 
 
-def _init(rank, world_size, init_method, ulysses, ring):
-    torch.cuda.set_device(rank)
-    init_distributed_environment(
-        rank=rank,
-        world_size=world_size,
-        local_rank=rank,
-        distributed_init_method=init_method,
-    )
-    initialize_model_parallel(ring_degree=ring, ulysses_degree=ulysses)
+def _init_runtime(ulysses, ring):
     args = xFuserArgs()
     args.ulysses_degree = ulysses
     args.ring_degree = ring
@@ -347,53 +333,49 @@ def _build(model, tokens, device, engine_config, ring):
 
 
 def _parity_worker(rank, world_size, init_method, model, ulysses, ring, tokens):
-    engine_config = _init(rank, world_size, init_method, ulysses, ring)
-    try:
-        device = torch.device("cuda", rank)
-        model, _, transposed = model.partition("+")
-        reference, parallel, reference_inputs, parallel_inputs = _build(model, tokens, device, engine_config, ring)
-        if transposed:
-            # As the runner does on gfx942 once the weights are placed.
-            assert transpose_plain_linears(parallel) > 0
-        checked = []
+    engine_config = _init_runtime(ulysses, ring)
+    device = torch.device("cuda", rank)
+    model, _, transposed = model.partition("+")
+    reference, parallel, reference_inputs, parallel_inputs = _build(model, tokens, device, engine_config, ring)
+    if transposed:
+        # As the runner does on gfx942 once the weights are placed.
+        assert transpose_plain_linears(parallel) > 0
+    checked = []
 
-        def check_padding(module, args, output):
-            if model == "hunyuan_video15":
-                tensors = [
-                    (output[0], parallel._sp_pad_image["local_rows"], 1),
-                    (output[1], parallel._sp_pad_text["local_rows"], 1),
-                ]
-            elif model == "cosmos3":
-                tensors = [(output[1], parallel._sp_pad["local_rows"], 0)]
-            elif model.startswith("ltx2"):
-                tensors = [(output[0], parallel._sp_pad["local_rows"], 1)]
-            else:
-                image = output[1] if isinstance(output, tuple) else output
-                tensors = [(image, parallel._sp_pad["local_rows"], 1)]
-            for tensor, rows, dim in tensors:
-                if rows:
-                    assert tensor.narrow(dim, tensor.shape[dim] - rows, rows).eq(0).all()
-                checked.append(rows)
+    def check_padding(module, args, output):
+        if model == "hunyuan_video15":
+            tensors = [
+                (output[0], parallel._sp_pad_image["local_rows"], 1),
+                (output[1], parallel._sp_pad_text["local_rows"], 1),
+            ]
+        elif model == "cosmos3":
+            tensors = [(output[1], parallel._sp_pad["local_rows"], 0)]
+        elif model.startswith("ltx2"):
+            tensors = [(output[0], parallel._sp_pad["local_rows"], 1)]
+        else:
+            image = output[1] if isinstance(output, tuple) else output
+            tensors = [(image, parallel._sp_pad["local_rows"], 1)]
+        for tensor, rows, dim in tensors:
+            if rows:
+                assert tensor.narrow(dim, tensor.shape[dim] - rows, rows).eq(0).all()
+            checked.append(rows)
 
-        blocks = parallel.layers if model in ("z_image", "cosmos3") else parallel.transformer_blocks
-        for block in blocks:
+    blocks = parallel.layers if model in ("z_image", "cosmos3") else parallel.transformer_blocks
+    for block in blocks:
+        block.register_forward_hook(check_padding)
+    if model == "flux2":
+        for block in parallel.single_transformer_blocks:
             block.register_forward_hook(check_padding)
-        if model == "flux2":
-            for block in parallel.single_transformer_blocks:
-                block.register_forward_hook(check_padding)
-        elif model == "z_image":
-            for block in (*parallel.noise_refiner, *parallel.context_refiner):
-                block.register_forward_hook(check_padding)
-        with torch.no_grad():
-            expected = _flatten(reference(**reference_inputs))
-            actual = _flatten(parallel(**parallel_inputs))
-        assert len(actual) == len(expected)
-        assert checked, "the model must execute the blocks guarded against padding drift"
-        for a, e in zip(actual, expected):
-            torch.testing.assert_close(a, e, rtol=1e-4, atol=1e-4)
-    finally:
-        destroy_model_parallel()
-        destroy_distributed_environment()
+    elif model == "z_image":
+        for block in (*parallel.noise_refiner, *parallel.context_refiner):
+            block.register_forward_hook(check_padding)
+    with torch.no_grad():
+        expected = _flatten(reference(**reference_inputs))
+        actual = _flatten(parallel(**parallel_inputs))
+    assert len(actual) == len(expected)
+    assert checked, "the model must execute the blocks guarded against padding drift"
+    for a, e in zip(actual, expected):
+        torch.testing.assert_close(a, e, rtol=1e-4, atol=1e-4)
 
 
 # (model, ulysses degree, sizes). Sizes are each model's latent grid (and text
@@ -450,6 +432,7 @@ def test_ulysses_matches_single_device(accelerator_ranks, model, ulysses, tokens
         _parity_worker,
         world_size=ulysses,
         args=(model, ulysses, 1, tokens),
+        model_parallel={"ulysses_degree": ulysses, "ring_degree": 1},
     )
 
 
@@ -478,4 +461,5 @@ def test_ring_matches_single_device(accelerator_ranks, model, ulysses, ring, tok
         _parity_worker,
         world_size=ulysses * ring,
         args=(model, ulysses, ring, tokens),
+        model_parallel={"ulysses_degree": ulysses, "ring_degree": ring},
     )

@@ -69,7 +69,7 @@ def _require_devices(world_size):
 
 
 def spawn_accelerator_ranks(
-    worker, tmp_path, *, world_size, timeout=600, init_filename="dist-init", args=(), fresh_ranks=False
+    worker, tmp_path, *, world_size, timeout=600, init_filename="dist-init", args=(), fresh_ranks=False, model_parallel=None
 ):
     """Run ``worker(rank, world_size, init_method, *args)`` on ``world_size`` ranks. Fail the test if a rank fails.
 
@@ -80,13 +80,29 @@ def spawn_accelerator_ranks(
     test_spawn_harness.py has these tests. Set ``XFUSER_TEST_FRESH_RANKS=1`` to spawn
     new ranks for each test, for example to find if a failure comes from the state
     that an earlier test left in a pool rank.
+
+    With ``model_parallel={...}``, the harness owns the distributed environment
+    and calls ``initialize_model_parallel`` with these arguments before the worker.
+    The worker must not create or destroy groups. Compatible calls reuse the groups;
+    a topology change, an ordinary call, or pool shutdown destroys them on every
+    participating rank. Runtime state, graphs, and transport buffers reset per call.
     """
     torch = _require_devices(world_size)
     init_method = f"file://{tmp_path / init_filename}"
     if not fresh_ranks and os.environ.get("XFUSER_TEST_FRESH_RANKS") != "1":
-        _run_in_pool(torch, worker, init_method, world_size, timeout, args, tmp_path / f"{init_filename}-output")
+        _run_in_pool(
+            torch, worker, init_method, world_size, timeout, args,
+            tmp_path / f"{init_filename}-output", model_parallel,
+        )
         return
 
+    if _pool is not None:
+        details = _pool.release(timeout, tmp_path / f"{init_filename}-release")
+        if details:
+            close_pool(timeout=0)
+            pytest.fail("\n".join(details))
+    if model_parallel is not None:
+        worker = _ModelParallelWorker(worker, dict(model_parallel), cleanup=True)
     context = torch.multiprocessing.get_context("spawn")
     result_queue = context.Queue()
     processes = [
@@ -213,7 +229,7 @@ def _set_rank_environment(rank, world_size):
     os.environ["MASTER_ADDR"] = "127.0.0.1"
 
 
-def _run_in_pool(torch, worker, init_method, world_size, timeout, args, output_dir):
+def _run_in_pool(torch, worker, init_method, world_size, timeout, args, output_dir, model_parallel=None):
     global _pool, _pool_starts
     if _pool is not None:
         exited = _pool.exitcodes(range(_pool.size))
@@ -225,7 +241,7 @@ def _run_in_pool(torch, worker, init_method, world_size, timeout, args, output_d
         _pool = RankPool(torch, torch.cuda.device_count())
         _pool_starts += 1
     output_dir.mkdir(parents=True, exist_ok=True)
-    details = _pool.run(worker, init_method, world_size, args, timeout, output_dir)
+    details = _pool.run(worker, init_method, world_size, args, timeout, output_dir, model_parallel=model_parallel)
     if details:
         # The ranks can hold broken communicators or a hung collective. Start a new pool for the next test.
         close_pool(timeout=0)
@@ -248,6 +264,8 @@ class RankPool:
 
     def __init__(self, torch, size):
         self.size = size
+        self._configuration = None
+        self._output_dir = None
         context = torch.multiprocessing.get_context("spawn")
         self._tasks = [context.Queue() for _ in range(size)]
         self._results = context.Queue()
@@ -258,12 +276,42 @@ class RankPool:
         for process in self._processes:
             process.start()
 
-    def run(self, worker, init_method, world_size, args, timeout, output_dir):
-        """Run ``worker`` on ranks 0 to ``world_size - 1``. Return the failure message lines; none means success."""
+    def run(self, worker, init_method, world_size, args, timeout, output_dir, *, model_parallel=None):
+        """Run a worker, optionally retaining a declared model-parallel topology."""
+        configuration = (world_size, dict(model_parallel)) if model_parallel is not None else None
+        deadline = time.monotonic() + timeout
+        if self._configuration != configuration:
+            details = self.release(timeout, output_dir / "release")
+            if details:
+                return details
+        if model_parallel is not None:
+            worker = _ModelParallelWorker(worker, dict(model_parallel))
+        details = self._run_task(
+            worker, init_method, world_size, args,
+            max(0, deadline - time.monotonic()), output_dir,
+            keep_model_parallel=model_parallel is not None,
+        )
+        if not details:
+            self._configuration = configuration
+            self._output_dir = output_dir
+        return details
+
+    def release(self, timeout, output_dir):
+        """Destroy a retained topology on all ranks that belong to it."""
+        if self._configuration is None:
+            return []
+        world_size, _ = self._configuration
+        details = self._run_task(_return_for_reset, "", world_size, (), timeout, output_dir)
+        if not details:
+            self._configuration = None
+        return details
+
+    def _run_task(self, worker, init_method, world_size, args, timeout, output_dir, *, keep_model_parallel=False):
+        output_dir.mkdir(parents=True, exist_ok=True)
         payload = pickle.dumps((worker, init_method, args))
         outputs = [output_dir / f"rank-{rank}.log" for rank in range(world_size)]
         for rank in range(world_size):
-            self._tasks[rank].put((world_size, list(sys.path), str(outputs[rank]), payload))
+            self._tasks[rank].put((world_size, list(sys.path), str(outputs[rank]), payload, keep_model_parallel))
         results = self._wait(world_size, time.monotonic() + timeout)
         missing = [rank for rank in range(world_size) if rank not in results]
         stopped = [rank for rank in missing if self._processes[rank].is_alive()]
@@ -313,6 +361,9 @@ class RankPool:
         return {rank: self._processes[rank].exitcode for rank in ranks if not self._processes[rank].is_alive()}
 
     def close(self, timeout=10):
+        details = []
+        if timeout > 0 and self._configuration is not None:
+            details = self.release(timeout, self._output_dir / "pool-close")
         for process, task_queue in zip(self._processes, self._tasks):
             if process.is_alive():
                 task_queue.put(None)
@@ -323,6 +374,31 @@ class RankPool:
             if process.is_alive():
                 process.kill()
                 process.join(5)
+        if details:
+            raise RuntimeError("rank pool teardown failed:\n" + "\n".join(details))
+
+
+class _ModelParallelWorker:
+    def __init__(self, worker, configuration, cleanup=False):
+        self.worker = worker
+        self.configuration = configuration
+        self.cleanup = cleanup
+
+    def __call__(self, rank, world_size, init_method, *args):
+        from xfuser.core.distributed import parallel_state
+
+        parallel_state.init_distributed_environment(
+            rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method
+        )
+        if not parallel_state.model_parallel_is_initialized():
+            parallel_state.initialize_model_parallel(**self.configuration)
+        self.worker(rank, world_size, init_method, *args)
+        if self.cleanup:
+            _reset_rank_state()
+
+
+def _return_for_reset(rank, world_size, init_method):
+    pass
 
 
 def _write_output(paths):
@@ -352,7 +428,7 @@ def _serve(rank, parent_pid, task_queue, result_queue):
             continue
         if task is None:
             return
-        world_size, parent_path, output_path, payload = task
+        world_size, parent_path, output_path, payload, keep_model_parallel = task
         _redirect_output(output_path)
         sys.path.extend(entry for entry in parent_path if entry not in sys.path)
         saved_environment = dict(os.environ)
@@ -377,7 +453,7 @@ def _serve(rank, parent_pid, task_queue, result_queue):
             # After a failure, the parent replaces the pool, so the rank reports at once. A reset
             # would wait for the peers that still wait in a collective of the failed test body.
             try:
-                _reset_rank_state()
+                _reset_rank_state(keep_model_parallel=keep_model_parallel)
             except BaseException:
                 error = f"rank {rank}:\nstate reset failed:\n{traceback.format_exc()}"
         _restore_environment(saved_environment)
@@ -435,7 +511,7 @@ def _restore_environment(saved):
             os.environ[name] = saved[name]
 
 
-def _reset_rank_state():
+def _reset_rank_state(*, keep_model_parallel=False):
     """Remove the state that one test body can leave for the next."""
     import gc
 
@@ -447,11 +523,17 @@ def _reset_rank_state():
     if "torch._dynamo" in sys.modules:
         torch._dynamo.reset()
     gc.collect()
-    parallel_state.destroy_model_parallel()
+    if keep_model_parallel:
+        # Keep only the declared groups. Release transport buffers and per-test runtime state.
+        parallel_state._release_sdma()
+        parallel_state._evict_l2()
+    else:
+        parallel_state.destroy_model_parallel()
     # This also destroys the process groups of a test body that used torch.distributed
     # directly. Then it evicts the L2 caches (ROCm), also when the test body destroyed its
     # communicators itself: RCCL frees buffers whose stale lines can stay in the L2.
-    parallel_state.destroy_distributed_environment()
+    if not keep_model_parallel:
+        parallel_state.destroy_distributed_environment()
     runtime_state._RUNTIME = None
     if torch.cuda.is_initialized():
         torch.cuda.synchronize()

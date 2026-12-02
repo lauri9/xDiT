@@ -191,3 +191,73 @@ def test_a_pool_rank_exits_when_pytest_is_killed_during_a_test_body(tmp_path):
         parent.kill()
         if rank_pid is not None and _running(rank_pid):
             os.kill(rank_pid, signal.SIGKILL)
+
+
+def _declared_parallel_collective(rank, world_size, init_method, ulysses, ring, same_group):
+    import weakref
+    import torch
+    import torch.distributed as dist
+    from xfuser.core.distributed import get_sp_group, runtime_state
+
+    global _previous_declared_world
+    assert runtime_state._RUNTIME is None
+    current = dist.group.WORLD
+    previous = globals().get("_previous_declared_world")
+    if same_group is not None:
+        assert (previous is not None and previous() is current) == same_group
+    _previous_declared_world = weakref.ref(current)
+    assert get_sp_group().ulysses_world_size == ulysses
+    assert get_sp_group().ring_world_size == ring
+    value = torch.full((16,), rank + 1, dtype=torch.float32, device=f"cuda:{rank}")
+    get_sp_group().all_reduce(value)
+    torch.testing.assert_close(value, torch.full_like(value, world_size * (world_size + 1) / 2))
+    runtime_state._RUNTIME = object()
+
+
+@pytest.mark.multi_gpu
+def test_declared_groups_are_reused_with_fresh_runtime_state(tmp_path):
+    for same_group in (None, True):
+        spawn_accelerator_ranks(
+            _declared_parallel_collective, tmp_path, world_size=2, timeout=60,
+            args=(2, 1, same_group), model_parallel={"ulysses_degree": 2},
+        )
+    spawn_accelerator_ranks(_check_that_no_process_group_is_left, tmp_path, world_size=2, timeout=60)
+
+
+@pytest.mark.multi_gpu
+def test_a_topology_change_releases_every_previous_rank(tmp_path):
+    for index, (world_size, ulysses, ring) in enumerate(((2, 2, 1), (1, 1, 1), (2, 1, 2), (2, 2, 1))):
+        spawn_accelerator_ranks(
+            _declared_parallel_collective, tmp_path, world_size=world_size, timeout=60,
+            init_filename=f"topology-{index}", args=(ulysses, ring, None if index == 0 else False),
+            model_parallel={"ulysses_degree": ulysses, "ring_degree": ring},
+        )
+    spawn_accelerator_ranks(_check_that_no_process_group_is_left, tmp_path, world_size=2, timeout=60)
+
+
+@pytest.mark.multi_gpu
+def test_declared_groups_also_work_with_fresh_ranks(tmp_path):
+    spawn_accelerator_ranks(
+        _declared_parallel_collective, tmp_path, world_size=2, timeout=60,
+        args=(2, 1, None), model_parallel={"ulysses_degree": 2}, fresh_ranks=True,
+    )
+
+
+def _fail_in_declared_group(rank, world_size, init_method):
+    import torch.distributed as dist
+
+    dist.barrier()
+    if rank == 1:
+        raise RuntimeError("the declared group fails on purpose")
+    dist.barrier()
+
+
+@pytest.mark.multi_gpu
+def test_a_failed_declared_group_is_discarded(tmp_path):
+    with pytest.raises(pytest.fail.Exception, match="the declared group fails on purpose") as failure:
+        spawn_accelerator_ranks(
+            _fail_in_declared_group, tmp_path, world_size=2, timeout=60,
+            model_parallel={"ulysses_degree": 2},
+        )
+    assert "after a rank failed" in str(failure.value)
+    spawn_accelerator_ranks(_check_that_no_process_group_is_left, tmp_path, world_size=2, timeout=60)
