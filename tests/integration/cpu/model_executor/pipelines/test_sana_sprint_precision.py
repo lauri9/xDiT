@@ -92,7 +92,8 @@ def _worker(rank, world_size, init_method, result_queue):
         result_queue.put(("error", rank, traceback.format_exc()))
     finally:
         if dist is not None and dist.is_initialized():
-            dist.destroy_process_group()
+            parallel_state.destroy_model_parallel()
+            parallel_state.destroy_distributed_environment()
 
 
 @pytest.mark.slow

@@ -67,7 +67,11 @@ def _model_replica_group_worker(
         result_queue.put(("error", rank, traceback.format_exc()))
     finally:
         if dist is not None and dist.is_initialized():
-            dist.destroy_process_group()
+            if backend == "gloo":
+                parallel_state.destroy_model_parallel()
+                parallel_state.destroy_distributed_environment()
+            else:
+                dist.destroy_process_group()
 
 
 def _gloo_model_replica_group_worker(rank, world_size, init_method, result_queue):

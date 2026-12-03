@@ -66,7 +66,8 @@ def _gather_worker(rank, world_size, init_method, result_queue):
         result_queue.put(("error", rank, traceback.format_exc()))
     finally:
         if dist is not None and dist.is_initialized():
-            dist.destroy_process_group()
+            parallel_state.destroy_model_parallel()
+            parallel_state.destroy_distributed_environment()
 
 
 def test_repeated_requests_create_the_dp_last_group_once(tmp_path, run_spawned):
@@ -145,7 +146,8 @@ def _dtype_worker(rank, world_size, init_method, result_queue, *, pipeline_stage
         result_queue.put(("error", rank, traceback.format_exc()))
     finally:
         if dist is not None and dist.is_initialized():
-            dist.destroy_process_group()
+            parallel_state.destroy_model_parallel()
+            parallel_state.destroy_distributed_environment()
 
 
 @pytest.mark.parametrize(

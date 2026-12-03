@@ -8,6 +8,11 @@ pytestmark = pytest.mark.gloo
 
 
 def _worker(rank, world_size, init_method, result_queue):
+    with pytest.MonkeyPatch.context() as patches:
+        _worker_body(rank, world_size, init_method, result_queue, patches)
+
+
+def _worker_body(rank, world_size, init_method, result_queue, patches):
     import torch
     import torch.distributed as dist
 
@@ -25,8 +30,8 @@ def _worker(rank, world_size, init_method, result_queue):
             rank=rank,
             world_size=world_size,
         )
-        group_coordinator.envs.get_device = lambda _local_rank: torch.device("cpu")
-        group_coordinator.synchronize = lambda: None
+        patches.setattr(group_coordinator.envs, "get_device", lambda _local_rank: torch.device("cpu"))
+        patches.setattr(group_coordinator, "synchronize", lambda: None)
         group = group_coordinator.PipelineGroupCoordinator([[0, 1]], rank, "gloo")
         group.set_config(torch.float32)
         seen = []

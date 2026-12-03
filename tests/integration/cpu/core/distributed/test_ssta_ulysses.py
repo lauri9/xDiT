@@ -122,12 +122,9 @@ def _ssta_worker(rank, world_size, init_method, result_queue):
     except Exception:  # noqa: BLE001 - report arbitrary child failures to the parent
         result_queue.put(("error", rank, traceback.format_exc()))
     finally:
-        try:
-            parallel_state.destroy_model_parallel()
-        except Exception:  # noqa: BLE001 - the groups can be missing after a failure
-            pass
         if dist.is_initialized():
-            dist.destroy_process_group()
+            parallel_state.destroy_model_parallel()
+            parallel_state.destroy_distributed_environment()
 
 
 @pytest.mark.slow

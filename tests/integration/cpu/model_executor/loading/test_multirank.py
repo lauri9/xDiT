@@ -179,6 +179,11 @@ def _quantize_error_worker(rank, world_size, init_method, result_queue):
 
 
 def _te_source_error_worker(rank, world_size, init_method, result_queue):
+    with pytest.MonkeyPatch.context() as patches:
+        _te_source_error_worker_body(rank, world_size, init_method, result_queue, patches)
+
+
+def _te_source_error_worker_body(rank, world_size, init_method, result_queue, patches):
     dist = None
     try:
         import torch
@@ -205,7 +210,7 @@ def _te_source_error_worker(rank, world_size, init_method, result_queue):
             def state_dict(self):
                 raise OSError("text encoder state dict failed")
 
-        meta_load.get_fs_group = lambda: Group()
+        patches.setattr(meta_load, "get_fs_group", lambda: Group())
         loader = object.__new__(meta_load.ModelLoader)
         loader.model = SimpleNamespace(settings=SimpleNamespace(fsdp_strategy={"text_encoder": {"wrap_attrs": []}}))
         loader._load_rank0_source = lambda *args: Source()
