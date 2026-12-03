@@ -6,6 +6,7 @@ serve as attention keys. cuDNN excludes them through the key-padding mask.
 
 import pytest
 import torch
+from _spawn import device_of
 
 pytestmark = pytest.mark.nvidia
 
@@ -61,8 +62,8 @@ def _worker(rank, world_size, init_method):
     from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
     from xfuser.model_executor.models.transformers.transformer_krea2 import xFuserKrea2Transformer2DWrapper
 
-    torch.cuda.set_device(rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=world_size)
     try:
         args = xFuserArgs()
@@ -72,7 +73,7 @@ def _worker(rank, world_size, init_method):
         initialize_runtime_state(engine_config=engine_config)
         assert get_runtime_state().attention_backend.name == "CUDNN"
 
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
         torch.manual_seed(0)
         reference = Krea2Transformer2DModel(**_CONFIG).to(device, torch.bfloat16).eval()
         parallel = xFuserKrea2Transformer2DWrapper(**_CONFIG)

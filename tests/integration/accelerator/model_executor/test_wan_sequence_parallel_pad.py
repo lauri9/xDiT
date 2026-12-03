@@ -27,7 +27,7 @@ from typing import NamedTuple
 import pytest
 import torch
 
-from _spawn import spawn_accelerator_ranks
+from _spawn import device_of, spawn_accelerator_ranks
 
 pytestmark = [pytest.mark.multi_gpu, pytest.mark.slow]
 
@@ -221,8 +221,8 @@ def _worker(rank, world_size, init_method, name, ulysses, ring, latent_shape, nu
 
     numerics = NUMERICS[numerics]
     fp8_comms = numerics.fp8_comms and ulysses > 1
-    torch.cuda.set_device(rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=ulysses, ring_degree=ring)
     kernels = contextlib.ExitStack()
     try:
@@ -246,7 +246,7 @@ def _worker(rank, world_size, init_method, name, ulysses, ring, latent_shape, nu
             if not fp8_comms:
                 kernels.enter_context(_attend_as_fp8_comms(numerics.backend))
 
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
         # Seeded on the CPU, so every process builds the same weights.
         torch.manual_seed(0)
         model = _model(name).eval().to(device=device, dtype=numerics.dtype)

@@ -29,7 +29,7 @@ def _init_environment():
     init_distributed_environment(
         rank=0,
         world_size=1,
-        local_rank=0,
+        local_rank=torch.cuda.current_device(),
         distributed_init_method=f"file://{rendezvous.name}",
     )
     initialize_runtime_state()

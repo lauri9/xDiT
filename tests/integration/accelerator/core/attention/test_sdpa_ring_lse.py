@@ -22,6 +22,7 @@ from xfuser.core.distributed.parallel_state import (
     destroy_model_parallel,
 )
 from xfuser.model_executor.layers.usp import USP
+from _spawn import device_of
 
 
 def _qkv(seq_len, dtype, device, seed=0):
@@ -65,11 +66,11 @@ def test_ring_capable_sdpa_kernels_return_one_lse_per_query(kernel_fn, backend, 
 
 
 def _ring_worker(rank, world_size, init_method, local_seq_len):
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ring_degree=world_size, ulysses_degree=1)
@@ -81,7 +82,7 @@ def _ring_worker(rank, world_size, init_method, local_seq_len):
         initialize_runtime_state(engine_config=engine_config)
         get_runtime_state().set_attention_backend("SDPA_EFFICIENT")
 
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
         query, key, value = _qkv(world_size * local_seq_len, torch.float32, device)
         expected = F.scaled_dot_product_attention(query, key, value)
 

@@ -13,6 +13,7 @@ import torch
 from xfuser.config.args import xFuserArgs
 from xfuser.core.distributed import init_distributed_environment, is_pipeline_last_stage
 from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
+from _spawn import device_of
 
 STEPS = 2
 
@@ -91,9 +92,9 @@ def _worker(rank, world_size, init_method, name):
     import importlib
 
     build, call_kwargs, module_name, wrapper_name, calls = CASES[name]
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     # Warm up for every step: synchronous PipeFusion is exact, so it must match diffusers.
     args = xFuserArgs(
         model="tiny",
@@ -124,9 +125,9 @@ def _worker(rank, world_size, init_method, name):
 def _async_worker(rank, world_size, init_method):
     from xfuser.model_executor.pipelines.pipeline_hunyuandit import xFuserHunyuanDiTPipeline
 
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     args = xFuserArgs(
         model="tiny",
         pipefusion_parallel_degree=world_size,

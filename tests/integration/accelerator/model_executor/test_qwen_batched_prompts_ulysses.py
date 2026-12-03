@@ -1,6 +1,7 @@
 """A Qwen-Image batch of prompts with different lengths matches one call per prompt, under Ulysses."""
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -59,9 +60,9 @@ def _worker(rank, world_size, init_method):
     from xfuser.model_executor.layers import usp
     from xfuser.model_executor.models.transformers import transformer_qwen
 
-    torch.cuda.set_device(rank)
-    device = torch.device(f"cuda:{rank}")
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=world_size, ring_degree=1)
     backends = [
         b for b in (AttentionBackendType.AITER, AttentionBackendType.AITER_BF16) if registry.available(b) is None

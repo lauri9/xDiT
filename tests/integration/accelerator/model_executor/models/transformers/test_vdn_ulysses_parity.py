@@ -11,6 +11,7 @@ single-GPU `_compute` reference on the same weights and inputs.
 import pytest
 import torch
 from torch import nn
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -105,10 +106,10 @@ def _ulysses_parity_worker(rank, world_size, init_method, hidden, heads, head_di
         VDNMiniMaxH3AttnProcessor,
     )
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     torch.set_grad_enabled(False)  # inference-only; the scan uses baddbmm(out=...)
-    device = torch.device("cuda", rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    device = torch.device("cuda", device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_runtime_state()
     initialize_model_parallel(ring_degree=1, ulysses_degree=world_size)
 

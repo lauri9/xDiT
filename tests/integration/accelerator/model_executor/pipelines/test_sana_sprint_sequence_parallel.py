@@ -16,6 +16,7 @@ import torch
 from xfuser.config.args import xFuserArgs
 from xfuser.core.distributed import init_distributed_environment
 from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
+from _spawn import device_of
 
 
 def _tiny_sana_sprint(num_layers=1):
@@ -61,9 +62,9 @@ def _call_kwargs(device):
 def _worker(rank, world_size, init_method):
     from xfuser.model_executor.pipelines.pipeline_sana_sprint import xFuserSanaSprintPipeline
 
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     args = xFuserArgs(model="tiny", ulysses_degree=world_size, attention_backend="sdpa")
     engine_config, _ = args.create_config()
     engine_config.runtime_config.dtype = torch.float32
@@ -88,9 +89,9 @@ def test_sana_sprint_sequence_parallel_matches_diffusers(accelerator_ranks):
 def _pipeline_parallel_worker(rank, world_size, init_method):
     from xfuser.model_executor.pipelines.pipeline_sana_sprint import xFuserSanaSprintPipeline
 
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     # As many warmup steps as denoising steps, so the request would take the synchronous loop.
     args = xFuserArgs(model="tiny", pipefusion_parallel_degree=world_size, warmup_steps=2, attention_backend="sdpa")
     engine_config, _ = args.create_config()

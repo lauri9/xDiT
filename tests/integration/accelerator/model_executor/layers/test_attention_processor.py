@@ -20,15 +20,16 @@ from xfuser.core.distributed import (
 )
 from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
 from xfuser.config.args import xFuserArgs
+from _spawn import device_of
 
 
 def _attention_worker(rank, world_size, init_method, attn_type):
     """Initialize sequence parallelism, then compare one attention processor."""
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ring_degree=1, ulysses_degree=world_size)
@@ -75,7 +76,7 @@ def run_attn_test(rank, world_size, attn_type: str):
             bias=True,
             processor=processor,
         )
-        .cuda(rank)
+        .cuda(device_of(rank))
         .to(dtype)
     )
     attn2 = (
@@ -89,7 +90,7 @@ def run_attn_test(rank, world_size, attn_type: str):
             bias=True,
             processor=parallel_processor,
         )
-        .cuda(rank)
+        .cuda(device_of(rank))
         .to(dtype)
     )
 
@@ -99,15 +100,15 @@ def run_attn_test(rank, world_size, attn_type: str):
     get_cache_manager().register_cache_entry(attn2, layer_type="attn", cache_type="sequence_parallel_attn_cache")
 
     # prepare inputs
-    norm_hidden_states = torch.randn(1, sequence_len, dim, dtype=dtype).cuda(rank)
+    norm_hidden_states = torch.randn(1, sequence_len, dim, dtype=dtype).cuda(device_of(rank))
     dist.broadcast(norm_hidden_states, 0)
 
     use_image_rotary_emb = False
 
     # prepare rope parameters
-    cos = torch.randn(sequence_len, hidden_dim, dtype=dtype).cuda(rank)
+    cos = torch.randn(sequence_len, hidden_dim, dtype=dtype).cuda(device_of(rank))
     dist.broadcast(cos, 0)
-    sin = torch.randn(sequence_len, hidden_dim, dtype=dtype).cuda(rank)
+    sin = torch.randn(sequence_len, hidden_dim, dtype=dtype).cuda(device_of(rank))
     dist.broadcast(sin, 0)
     image_rotary_emb = cos, sin
     cos_shard = torch.chunk(cos, world_size, dim=0)[rank]

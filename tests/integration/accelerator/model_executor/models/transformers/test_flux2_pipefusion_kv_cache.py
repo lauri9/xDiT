@@ -32,6 +32,7 @@ from xfuser.core.distributed.parallel_state import (  # noqa: E402
     destroy_distributed_environment,
     destroy_model_parallel,
 )
+from _spawn import device_of
 
 # A FLUX.2 pipeline without a VAE packs latents 16 pixels per token, so 64x64 is a 4x4
 # token grid, and two pipeline patches of two token rows each.
@@ -158,17 +159,17 @@ def _check_stages_against_diffusers(world_size, device):
 
 
 def _pipefusion_worker(rank, world_size, init_method):
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     # Tear down only after a clean run. When one rank fails, the other is still
     # waiting for it in a collective, and tearing down would hang instead of letting
     # this rank report its error.
-    _check_stages_against_diffusers(world_size, torch.device("cuda", rank))
+    _check_stages_against_diffusers(world_size, torch.device("cuda", device_of(rank)))
     destroy_model_parallel()
     destroy_distributed_environment()
 

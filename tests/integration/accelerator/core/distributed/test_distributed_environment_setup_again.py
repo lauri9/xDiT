@@ -3,6 +3,7 @@
 import gc
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -30,11 +31,11 @@ def _setup_again_worker(rank, world_size, init_method):
     from xfuser.core.distributed import init_distributed_environment
     from xfuser.core.distributed.parallel_state import destroy_distributed_environment
 
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
     for setup in range(SETUPS):
         init_distributed_environment(
-            rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=f"{init_method}-{setup}"
+            rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=f"{init_method}-{setup}"
         )
         fills = [_expected_fill(setup, index, device) for index in range(FILLS)]
         try:

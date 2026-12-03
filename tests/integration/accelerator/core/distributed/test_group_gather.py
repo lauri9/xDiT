@@ -1,6 +1,7 @@
 """Gather accepts tensor views such as CFG halves and transposes."""
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -13,8 +14,8 @@ def _gather_worker(rank, world_size, init_method, layout):
 
     from xfuser.core.distributed.group_coordinator import GroupCoordinator
 
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
     dist.init_process_group(
         "nccl", rank=rank, world_size=world_size, init_method=init_method, timeout=timedelta(seconds=30)
     )

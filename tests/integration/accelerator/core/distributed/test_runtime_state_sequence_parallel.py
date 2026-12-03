@@ -1,6 +1,7 @@
 """initialize_runtime_state() without an engine config under sequence parallelism."""
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -16,8 +17,8 @@ def _worker(rank, world_size, init_method, ulysses, ring):
     )
     from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
 
-    torch.cuda.set_device(rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=ulysses, ring_degree=ring)
     try:
         initialize_runtime_state()

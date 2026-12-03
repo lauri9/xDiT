@@ -1,6 +1,7 @@
 """Wan's FlyDSL QK norm and RoPE, writing Q/K packed for the SDMA Ulysses exchange."""
 
 import pytest
+from _spawn import device_of
 
 pytestmark = [pytest.mark.multi_gpu, pytest.mark.rocm]
 
@@ -17,13 +18,13 @@ def _setup(rank, world_size, init_method):
         initialize_runtime_state,
     )
 
-    torch.cuda.set_device(rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=world_size)
     engine_config, _ = xFuserArgs(attention_backend="AITER", ulysses_degree=world_size).create_config()
     initialize_runtime_state(engine_config=engine_config)
     get_runtime_state().set_attention_backend("AITER")
-    return torch.device("cuda", rank)
+    return torch.device("cuda", device_of(rank))
 
 
 def _packed_worker(rank, world_size, init_method):

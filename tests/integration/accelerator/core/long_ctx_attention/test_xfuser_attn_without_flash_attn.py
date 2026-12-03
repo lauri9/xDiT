@@ -1,6 +1,7 @@
 """xFuserLongContextAttention runs, and matches dense attention, without flash-attn."""
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -20,10 +21,10 @@ def _worker(rank, world_size, init_method, ulysses, ring):
     # As if flash-attn (and FlashAttention-3) were not installed. Each rank is its own process.
     envs.PACKAGES_CHECKER.get_packages_info().update(has_flash_attn=False, has_flash_attn_3=False)
 
-    torch.cuda.set_device(rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ring_degree=ring, ulysses_degree=ulysses)
-    device = torch.device("cuda", rank)
+    device = torch.device("cuda", device_of(rank))
     try:
         torch.manual_seed(0)
         query, key, value = (torch.randn(_SHAPE, device=device, dtype=torch.bfloat16) for _ in range(3))

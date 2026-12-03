@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from _spawn import close_pool, pool_starts, spawn_accelerator_ranks
+from _spawn import close_pool, device_of, pool_starts, spawn_accelerator_ranks
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("XFUSER_TEST_FRESH_RANKS") == "1", reason="XFUSER_TEST_FRESH_RANKS=1 turns the rank pool off"
@@ -98,9 +98,9 @@ def _leave_a_process_group(rank, world_size, init_method):
     import torch
     import torch.distributed as dist
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     dist.init_process_group(
-        "nccl", init_method=init_method, rank=rank, world_size=world_size, device_id=torch.device("cuda", rank)
+        "nccl", init_method=init_method, rank=rank, world_size=world_size, device_id=torch.device("cuda", device_of(rank))
     )
     dist.all_reduce(torch.ones(1, device="cuda"))
     torch.cuda.synchronize()
@@ -153,7 +153,7 @@ def hang(rank, world_size, init_method):
 
 if __name__ == "__main__":
     pool = RankPool(torch, 1)
-    threading.Thread(target=pool.run, args=(hang, "", 1, (), 3600, Path({output_dir!r})), daemon=True).start()
+    threading.Thread(target=pool.run, args=(hang, "", [0], (), 3600, Path({output_dir!r})), daemon=True).start()
     print(pool.pids()[0], flush=True)
     time.sleep(3600)
 """

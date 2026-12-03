@@ -20,6 +20,7 @@ from xfuser.core.distributed import (
 )
 from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
 from xfuser.model_executor.schedulers import xFuserDDPMSchedulerWrapper
+from _spawn import device_of
 
 # HunyuanDiT-v1.2's scheduler.
 SCHEDULER_CONFIG = dict(
@@ -37,9 +38,9 @@ STEPS = 4
 
 
 def _worker(rank, world_size, init_method, ulysses_degree, ring_degree):
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=ulysses_degree, ring_degree=ring_degree)
     try:
         args = xFuserArgs()

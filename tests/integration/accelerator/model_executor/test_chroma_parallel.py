@@ -9,6 +9,7 @@ Tiny random weights; nothing is downloaded.
 """
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -128,11 +129,11 @@ def _chroma_worker(rank, world_size, init_method, ulysses_degree, cfg_degree, ca
         destroy_model_parallel,
     )
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(
@@ -148,7 +149,7 @@ def _chroma_worker(rank, world_size, init_method, ulysses_degree, cfg_degree, ca
         engine_config, _ = args.create_config()
         initialize_runtime_state(engine_config=engine_config)
         get_runtime_state().set_attention_backend("SDPA")
-        device = torch.device(f"cuda:{rank}")
+        device = torch.device("cuda", device_of(rank))
         if case == "transformer":
             _check_transformer(device)
         else:

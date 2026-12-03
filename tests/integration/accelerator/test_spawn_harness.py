@@ -9,20 +9,20 @@ import time
 
 import pytest
 
-from _spawn import spawn_accelerator_ranks
+from _spawn import device_of, spawn_accelerator_ranks
 
 
 def _fail_on_rank_1(rank, world_size, init_method):
     import torch
     import torch.distributed as dist
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     dist.init_process_group(
         "nccl",
         init_method=init_method,
         rank=rank,
         world_size=world_size,
-        device_id=torch.device("cuda", rank),
+        device_id=torch.device("cuda", device_of(rank)),
     )
     tensor = torch.ones(1, device="cuda")
     dist.all_reduce(tensor)

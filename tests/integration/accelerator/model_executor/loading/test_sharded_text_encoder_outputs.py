@@ -10,6 +10,7 @@ These run single-rank: the class rebinding does not depend on world size.
 """
 
 import os
+import socket
 
 import pytest
 import torch
@@ -31,11 +32,13 @@ def single_rank_process_group():
     already_initialized = dist.is_initialized()
     if not already_initialized:
         os.environ.setdefault("MASTER_ADDR", "localhost")
-        os.environ.setdefault("MASTER_PORT", "29601")
+        # A free port: under xdist, other workers can run this module at the same time.
+        with socket.socket() as probe:
+            probe.bind(("localhost", 0))
+            os.environ.setdefault("MASTER_PORT", str(probe.getsockname()[1]))
         os.environ.setdefault("RANK", "0")
         os.environ.setdefault("WORLD_SIZE", "1")
         dist.init_process_group(backend="nccl" if torch.cuda.is_available() else "gloo")
-    torch.cuda.set_device(0)
     yield dist.group.WORLD
     if not already_initialized:
         dist.destroy_process_group()

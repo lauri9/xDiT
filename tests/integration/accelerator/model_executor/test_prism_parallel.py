@@ -11,6 +11,7 @@ attention pads and masks it. Nothing is downloaded.
 """
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -102,11 +103,11 @@ def _prism_worker(rank, world_size, init_method, backend, reference_path):
         destroy_model_parallel,
     )
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ulysses_degree=world_size)
@@ -118,12 +119,12 @@ def _prism_worker(rank, world_size, init_method, backend, reference_path):
         ).create_config()
         initialize_runtime_state(engine_config=engine_config)
         get_runtime_state().set_attention_backend(backend)
-        outputs = _outputs(torch.device(f"cuda:{rank}"), block_sparse=backend == "TRITON_BSA")
+        outputs = _outputs(torch.device("cuda", device_of(rank)), block_sparse=backend == "TRITON_BSA")
         if world_size == 1:
             if backend == "TRITON_BSA":
                 # Sparse attention has to have engaged, or this would only re-test dense.
                 get_runtime_state().set_attention_backend("SDPA")
-                dense = _outputs(torch.device(f"cuda:{rank}"), block_sparse=False)
+                dense = _outputs(torch.device("cuda", device_of(rank)), block_sparse=False)
                 assert (outputs["high"][0] - dense["high"][0]).abs().max() > 1e-3
             torch.save(outputs, reference_path)
             return

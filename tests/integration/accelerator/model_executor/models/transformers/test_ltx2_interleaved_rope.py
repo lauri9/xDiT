@@ -21,6 +21,7 @@ from xfuser.core.distributed.parallel_state import (
     destroy_distributed_environment,
     destroy_model_parallel,
 )
+from _spawn import device_of
 
 _HEADS = 6
 _HEAD_DIM = 16
@@ -44,14 +45,14 @@ def _parity_worker(rank, world_size, init_method, rope_type):
         xFuserLTX2VideoTransformer3DWrapper,
     )
 
-    torch.cuda.set_device(rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=world_size)
     try:
         args = xFuserArgs()
         args.ulysses_degree = world_size
         engine_config, _ = args.create_config()
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
 
         config = dict(
             in_channels=8,

@@ -1,4 +1,5 @@
 import pytest
+from _spawn import device_of
 
 pytestmark = [pytest.mark.multi_gpu, pytest.mark.nvidia]
 
@@ -41,15 +42,15 @@ def _xfuser_worker(rank, world_size, init_method, case):
 
     ring_degree = world_size // 2
     ulysses_degree = 2
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ring_degree=ring_degree, ulysses_degree=ulysses_degree)
-    device = torch.device(f"cuda:{rank}")
+    device = torch.device("cuda", device_of(rank))
     try:
         for dtype in (torch.float16, torch.bfloat16):
             torch.manual_seed(42 + rank)

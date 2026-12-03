@@ -46,7 +46,7 @@ def _check_dtype():
     sharded_model = shard_component(
         _make_dit(),
         wrap_attrs=["blocks"],
-        device_id=0,
+        device_id=torch.cuda.current_device(),
         dtype=torch.bfloat16,
     )
     assert isinstance(sharded_model, FSDP)
@@ -60,7 +60,7 @@ def _check_invalid_attr():
         shard_component(
             _make_dit(),
             wrap_attrs=["nonexistent_blocks"],
-            device_id=0,
+            device_id=torch.cuda.current_device(),
         )
     except AttributeError as error:
         if "nonexistent_blocks" not in str(error):
@@ -75,7 +75,7 @@ def _check_parameter_count():
     sharded_model = shard_component(
         model,
         wrap_attrs=["blocks"],
-        device_id=0,
+        device_id=torch.cuda.current_device(),
     )
     sharded_param_count = sum(p.numel() for p in sharded_model.parameters())
     assert original_param_count == sharded_param_count, (
@@ -83,8 +83,8 @@ def _check_parameter_count():
     )
 
 
-def _guard(init_method, check, result_queue):
-    torch.cuda.set_device(0)
+def _guard(init_method, check, result_queue, device):
+    torch.cuda.set_device(device)
     try:
         dist.init_process_group(
             backend="nccl",
@@ -117,7 +117,7 @@ def _run_isolated(check, tmp_path):
     result_queue = context.Queue()
     process = context.Process(
         target=_guard,
-        args=(f"file://{tmp_path / 'nccl-init'}", check, result_queue),
+        args=(f"file://{tmp_path / 'nccl-init'}", check, result_queue, torch.cuda.current_device()),
     )
     process.start()
     # Include interpreter startup and cold imports on slow filesystems (#817).

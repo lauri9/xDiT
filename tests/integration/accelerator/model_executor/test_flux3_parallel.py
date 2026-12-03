@@ -1,6 +1,7 @@
 """FLUX.3 sequence- and CFG-parallel parity against stock diffusers on tiny random transformers."""
 
 import pytest
+from _spawn import device_of
 
 pytest.importorskip(
     "diffusers.models.transformers.transformer_flux3",
@@ -95,11 +96,11 @@ def _setup(rank, world_size, init_method, ulysses_degree, ring_degree=1, cfg_deg
         initialize_runtime_state,
     )
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(
@@ -115,7 +116,7 @@ def _setup(rank, world_size, init_method, ulysses_degree, ring_degree=1, cfg_deg
     get_runtime_state().set_attention_backend(BACKEND)
     # Without a pipeline there is no denoising schedule to advance, but the wrapper's forward asks to.
     get_runtime_state().increment_step_counter = lambda: None
-    return torch.device(f"cuda:{rank}")
+    return torch.device("cuda", device_of(rank))
 
 
 def _wrapper_of(stock, device):

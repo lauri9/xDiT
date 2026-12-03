@@ -1,5 +1,6 @@
 """LTX-2.5 auxiliary networks must accept device latents under CPU offload."""
 
+import os
 from types import SimpleNamespace
 from unittest import mock
 
@@ -23,7 +24,9 @@ def test_auxiliary_networks_accept_device_latents(monkeypatch, tmp_path, cls, of
 
     monkeypatch.setenv("RANK", "0")
     monkeypatch.setenv("WORLD_SIZE", "1")
-    local_rank = torch.cuda.device_count() - 1
+    # Use a device other than 0, unless xdist leased a device to this test.
+    leased = os.environ.get("XFUSER_TEST_DEVICE_LOCK_DIR")
+    local_rank = torch.cuda.current_device() if leased else torch.cuda.device_count() - 1
     group = SimpleNamespace(local_rank=local_rank, world_size=1)
     for module in (base_model, meta_load, placement):
         monkeypatch.setattr(module, "get_world_group", lambda: group)

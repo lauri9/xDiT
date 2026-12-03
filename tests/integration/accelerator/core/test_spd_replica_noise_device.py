@@ -1,6 +1,7 @@
 """Device replica ownership of SPD noise over NCCL/RCCL through the shared native request."""
 
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -15,12 +16,12 @@ def _worker(rank, world_size, init_method, dp, cfg, sp):
     parallel_state.init_distributed_environment(
         backend="nccl",
         distributed_init_method=init_method,
-        local_rank=rank,
+        local_rank=device_of(rank),
         rank=rank,
         world_size=world_size,
     )
     try:
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
         owner, output, first_stage, _ = replica_contract(rank, backend="nccl", dp=dp, cfg=cfg, sp=sp, device=device)
         output, first_stage = output.contiguous(), first_stage.contiguous()
         # Gather first so cross-rank assertion failures cannot strand peers in a collective.

@@ -1,4 +1,5 @@
 import pytest
+from _spawn import device_of
 
 pytestmark = [pytest.mark.multi_gpu, pytest.mark.nvidia]
 
@@ -30,15 +31,15 @@ def _ring_worker(rank, world_size, init_method, case):
     from xfuser.core.distributed import init_distributed_environment
     from xfuser.core.long_ctx_attention.ring.ring_flash_attn import xdit_ring_flash_attn_func
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     torch.manual_seed(42 + rank)
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
-    device = torch.device(f"cuda:{rank}")
+    device = torch.device("cuda", device_of(rank))
     try:
         query, key, value, local_query, local_key, local_value = _create_tensors(rank, world_size, device)
         if case == "basic":

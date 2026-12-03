@@ -29,6 +29,7 @@ from xfuser.core.distributed.parallel_state import (
     destroy_model_parallel,
 )
 from xfuser.model_executor.layers.transposed_linear import transpose_plain_linears
+from _spawn import device_of
 
 _HEADS = 6
 _HEAD_DIM = 16
@@ -310,11 +311,11 @@ class _Pipeline:
 
 
 def _init(rank, world_size, init_method, ulysses, ring):
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ring_degree=ring, ulysses_degree=ulysses)
@@ -349,7 +350,7 @@ def _build(model, tokens, device, engine_config, ring):
 def _parity_worker(rank, world_size, init_method, model, ulysses, ring, tokens):
     engine_config = _init(rank, world_size, init_method, ulysses, ring)
     try:
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
         model, _, transposed = model.partition("+")
         reference, parallel, reference_inputs, parallel_inputs = _build(model, tokens, device, engine_config, ring)
         if transposed:

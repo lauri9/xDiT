@@ -1,6 +1,7 @@
 """MiniMax-H3-Image Ulysses and parallel-VAE parity against stock diffusers on tiny random models."""
 
 import pytest
+from _spawn import device_of
 
 pytest.importorskip(
     "diffusers.models.transformers.transformer_minimax_h3_image",
@@ -91,11 +92,11 @@ def _setup(rank, world_size, init_method, ulysses_degree, transformer=None):
         initialize_runtime_state,
     )
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ulysses_degree=ulysses_degree)
@@ -103,7 +104,7 @@ def _setup(rank, world_size, init_method, ulysses_degree, transformer=None):
     pipeline = None if transformer is None else SimpleNamespace(transformer=transformer)
     initialize_runtime_state(pipeline, engine_config=engine_config)
     get_runtime_state().set_attention_backend(BACKEND)
-    return torch.device(f"cuda:{rank}")
+    return torch.device("cuda", device_of(rank))
 
 
 def _ulysses_worker(rank, world_size, init_method):

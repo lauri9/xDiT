@@ -11,7 +11,7 @@ Tiny random bf16 weights; nothing is downloaded.
 import pytest
 import torch
 
-from _spawn import spawn_accelerator_ranks
+from _spawn import device_of, spawn_accelerator_ranks
 
 pytestmark = [pytest.mark.multi_gpu, pytest.mark.slow]
 
@@ -45,8 +45,8 @@ def _worker(rank, world_size, init_method, ulysses, cfg, backend, compiled, outp
     from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
     from xfuser.model_executor.models.transformers.transformer_moss_image import MOSSImageTransformer
 
-    torch.cuda.set_device(rank)
-    init_distributed_environment(rank=rank, world_size=world_size, local_rank=rank, distributed_init_method=init_method)
+    torch.cuda.set_device(device_of(rank))
+    init_distributed_environment(rank=rank, world_size=world_size, local_rank=device_of(rank), distributed_init_method=init_method)
     initialize_model_parallel(ulysses_degree=ulysses, classifier_free_guidance_degree=cfg)
     try:
         args = xFuserArgs(attention_backend=backend, ulysses_degree=ulysses, use_cfg_parallel=cfg > 1)
@@ -54,7 +54,7 @@ def _worker(rank, world_size, init_method, ulysses, cfg, backend, compiled, outp
         initialize_runtime_state(engine_config=engine_config)
         get_runtime_state().set_attention_backend(backend)
 
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
         torch.manual_seed(0)
         model = MOSSImageTransformer(**_TINY).eval().to(device=device, dtype=torch.bfloat16)
         model.fuse_qkv_projections(("q", "k"))

@@ -8,6 +8,7 @@ from PIL import Image
 from xfuser.config.args import xFuserArgs
 from xfuser.core.distributed import init_distributed_environment
 from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
+from _spawn import device_of
 
 
 def _tiny_klein():
@@ -61,12 +62,12 @@ def _tiny_klein():
 def _worker(rank, world_size, init_method, parallel_vae=False, reference_image=False, warmup_steps=1):
     from xfuser.model_executor.pipelines.pipeline_flux2_klein import xFuserFlux2KleinPipeline
 
-    torch.cuda.set_device(rank)
-    device = torch.device("cuda", rank)
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     args = xFuserArgs(

@@ -1,6 +1,7 @@
 """Qwen-Image-2.1 Ulysses parity against stock diffusers on a tiny random transformer."""
 
 import pytest
+from _spawn import device_of
 
 pytest.importorskip(
     "diffusers.models.transformers.transformer_qwenimage21",
@@ -75,12 +76,12 @@ def _ulysses_worker(rank, world_size, init_method):
     from xfuser.model_executor.layers.transposed_linear import transpose_plain_linears
     from xfuser.model_executor.models.transformers import transformer_qwenimage21 as xfuser_qwenimage21
 
-    torch.cuda.set_device(rank)
-    device = torch.device(f"cuda:{rank}")
+    torch.cuda.set_device(device_of(rank))
+    device = torch.device("cuda", device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ulysses_degree=world_size, ring_degree=1)

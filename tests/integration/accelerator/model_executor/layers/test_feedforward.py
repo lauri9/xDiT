@@ -1,4 +1,5 @@
 import pytest
+from _spawn import device_of
 
 pytestmark = pytest.mark.multi_gpu
 
@@ -14,21 +15,21 @@ def _feedforward_worker(rank, world_size, init_method):
     from xfuser.core.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
     from xfuser.model_executor.layers.feedforward import xFuserFeedForwardWrapper
 
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(tensor_parallel_degree=world_size)
     try:
         torch.manual_seed(0)
-        inputs = torch.ones(1, 20, device=rank)
+        inputs = torch.ones(1, 20, device=device_of(rank))
         dist.broadcast(inputs, src=0)
 
         torch.manual_seed(0)
-        reference = FeedForward(20, 5, bias=True, activation_fn="geglu").to(rank)
+        reference = FeedForward(20, 5, bias=True, activation_fn="geglu").to(device_of(rank))
         for param in reference.parameters():
             dist.broadcast(param.data, src=0)
 

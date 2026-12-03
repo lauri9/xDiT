@@ -29,9 +29,17 @@ A pool rank writes its output for a test body to a file below the ``tmp_path`` o
 the test, and the parent writes the file to its stderr after the test body. Thus
 pytest shows the output with the test that caused it. A pool rank exits when the
 pytest process exits, also when a test body hangs.
+
+Under pytest-xdist, several pytest workers run tests at the same time. Then a test
+leases its devices before it runs: a test with world size N gets an aligned block of
+N devices, for example devices 4 and 5 for N=2. Logical rank r runs on the pool rank
+of device ``devices[r]``, and ``LOCAL_RANK`` is that device. A test body gets its
+device with ``device_of(rank)``. Without xdist, the devices are 0 to N-1, as before.
 """
 
+import contextlib
 import ctypes
+import fcntl
 import faulthandler
 import os
 import pickle
@@ -41,6 +49,7 @@ import sys
 import time
 import traceback
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -54,9 +63,137 @@ _STACK_DUMP_WAIT = 2
 _PARENT_CHECK_INTERVAL = 5
 # The prctl option that sends a signal to the process when its parent exits (Linux).
 _PR_SET_PDEATHSIG = 1
+# The directory of the device lock files. The xdist controller sets it for its workers.
+DEVICE_LOCK_DIR_ENV = "XFUSER_TEST_DEVICE_LOCK_DIR"
+# The index of this xdist worker. It selects the home device of the worker.
+WORKER_INDEX_ENV = "XFUSER_TEST_WORKER_INDEX"
+# The number of xdist workers. Workers 0 to N-1 have the home devices 0 to N-1.
+WORKER_COUNT_ENV = "XFUSER_TEST_WORKER_COUNT"
+# The time between two tries to lease a block of devices.
+_LEASE_POLL_INTERVAL = 0.02
+# After this time, wait for one block of devices instead of trying all blocks again.
+_LEASE_POLL_LIMIT = 2.0
 
 _pool = None
 _pool_starts = 0
+# Device -> [lock file descriptor, number of leases of this process].
+_held = {}
+# The leases of the current test: (devices, seconds waited). conftest.py reads them.
+lease_records = []
+
+
+def device_of(rank):
+    """Return the device index of ``rank`` in a spawned test body."""
+    return int(os.environ.get("LOCAL_RANK", rank))
+
+
+def leasing_enabled():
+    return DEVICE_LOCK_DIR_ENV in os.environ
+
+
+def home_device(device_count):
+    """Return the device for the tests of this worker that run in the pytest process."""
+    return int(os.environ.get(WORKER_INDEX_ENV, "0")) % device_count
+
+
+def _lock_file(device):
+    return os.open(Path(os.environ[DEVICE_LOCK_DIR_ENV]) / f"device-{device}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+
+
+def _try_lock(devices):
+    """Lock all ``devices`` without waiting, or none of them. Return True when locked."""
+    taken = []
+    for device in devices:
+        if device in _held:
+            _held[device][1] += 1
+            taken.append(device)
+            continue
+        fd = _lock_file(device)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            _unlock(taken)
+            return False
+        _held[device] = [fd, 1]
+        taken.append(device)
+    return True
+
+
+def _lock(devices):
+    """Lock ``devices`` in ascending order, and wait for each. The order prevents a deadlock."""
+    for device in sorted(devices):
+        if device in _held:
+            _held[device][1] += 1
+            continue
+        fd = _lock_file(device)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _held[device] = [fd, 1]
+
+
+def _unlock(devices):
+    for device in devices:
+        _held[device][1] -= 1
+        if _held[device][1] == 0:
+            fd = _held.pop(device)[0]
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+
+def _blocks(count, device_count):
+    """Return the aligned blocks of ``count`` devices. Start with the blocks that hold the fewest home devices.
+
+    An in-process test waits for its home device. A block without home devices does not stop such tests.
+    """
+    size = 1 << (count - 1).bit_length()
+    homes = {worker % device_count for worker in range(int(os.environ.get(WORKER_COUNT_ENV, "1")))}
+    blocks = [list(range(start, start + count)) for start in range(0, device_count - count + 1, size)]
+    return sorted(blocks, key=lambda block: len(homes.intersection(block)))
+
+
+@contextlib.contextmanager
+def lease_devices(count, device_count):
+    """Lease ``count`` devices for one test, and give their indices. Without xdist, give 0 to count-1."""
+    if not leasing_enabled():
+        yield list(range(count))
+        return
+    # A lease that this process already holds (the home device of an in-process test) breaks
+    # the ascending lock order, and two workers can then wait for each other. Release it while
+    # the ranks run, and take it again after. The ranks do not use the home device of the parent.
+    suspended = {device: held[1] for device, held in _held.items()}
+    for device, leases in suspended.items():
+        _unlock([device] * leases)
+    blocks = _blocks(count, device_count)
+    started = time.monotonic()
+    devices = None
+    while devices is None and time.monotonic() - started < _LEASE_POLL_LIMIT:
+        devices = next((block for block in blocks if _try_lock(block)), None)
+        if devices is None:
+            time.sleep(_LEASE_POLL_INTERVAL)
+    if devices is None:
+        devices = blocks[0]
+        _lock(devices)
+    lease_records.append((devices, time.monotonic() - started))
+    try:
+        yield devices
+    finally:
+        _unlock(devices)
+        for device, leases in suspended.items():
+            _lock([device])
+            _held[device][1] = leases
+
+
+@contextlib.contextmanager
+def lease_home_device(device_count):
+    """Lease the home device of this worker for a test that uses the device in the pytest process."""
+    device = home_device(device_count)
+    started = time.monotonic()
+    _lock([device])
+    lease_records.append(([device], time.monotonic() - started))
+    try:
+        yield device
+    finally:
+        _unlock([device])
 
 
 def _require_devices(world_size):
@@ -83,16 +220,21 @@ def spawn_accelerator_ranks(
     """
     torch = _require_devices(world_size)
     init_method = f"file://{tmp_path / init_filename}"
-    if not fresh_ranks and os.environ.get("XFUSER_TEST_FRESH_RANKS") != "1":
-        _run_in_pool(torch, worker, init_method, world_size, timeout, args, tmp_path / f"{init_filename}-output")
-        return
+    with lease_devices(world_size, torch.cuda.device_count()) as devices:
+        if not fresh_ranks and os.environ.get("XFUSER_TEST_FRESH_RANKS") != "1":
+            _run_in_pool(torch, worker, init_method, devices, timeout, args, tmp_path / f"{init_filename}-output")
+        else:
+            _run_fresh(worker, init_method, devices, timeout, args, torch)
 
+
+def _run_fresh(worker, init_method, devices, timeout, args, torch):
+    world_size = len(devices)
     context = torch.multiprocessing.get_context("spawn")
     result_queue = context.Queue()
     processes = [
         context.Process(
             target=_guard,
-            args=(rank, world_size, init_method, worker, result_queue, args),
+            args=(rank, devices[rank], world_size, init_method, worker, result_queue, args),
         )
         for rank in range(world_size)
     ]
@@ -191,9 +333,9 @@ def _dump_stacks(processes, ranks):
     time.sleep(_STACK_DUMP_WAIT)
 
 
-def _guard(rank, world_size, init_method, worker, result_queue, args):
+def _guard(rank, device, world_size, init_method, worker, result_queue, args):
     faulthandler.register(signal.SIGUSR1, all_threads=True)
-    _set_rank_environment(rank, world_size)
+    _set_rank_environment(rank, world_size, device)
     try:
         worker(rank, world_size, init_method, *args)
     except Exception:
@@ -206,14 +348,14 @@ def _guard(rank, world_size, init_method, worker, result_queue, args):
 _RANK_ENVIRONMENT = ("RANK", "LOCAL_RANK", "WORLD_SIZE", "MASTER_ADDR")
 
 
-def _set_rank_environment(rank, world_size):
+def _set_rank_environment(rank, world_size, device):
     os.environ["RANK"] = str(rank)
-    os.environ["LOCAL_RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = str(device)
     os.environ["WORLD_SIZE"] = str(world_size)
     os.environ["MASTER_ADDR"] = "127.0.0.1"
 
 
-def _run_in_pool(torch, worker, init_method, world_size, timeout, args, output_dir):
+def _run_in_pool(torch, worker, init_method, devices, timeout, args, output_dir):
     global _pool, _pool_starts
     if _pool is not None:
         exited = _pool.exitcodes(range(_pool.size))
@@ -226,7 +368,7 @@ def _run_in_pool(torch, worker, init_method, world_size, timeout, args, output_d
         _pool_starts += 1
     output_dir.mkdir(parents=True, exist_ok=True)
     try:
-        details = _pool.run(worker, init_method, world_size, args, timeout, output_dir)
+        details = _pool.run(worker, init_method, devices, args, timeout, output_dir)
     except BaseException:
         close_pool(timeout=0)
         raise
@@ -248,7 +390,10 @@ def pool_starts():
 
 
 class RankPool:
-    """One rank process for each device. The processes run test bodies one after another."""
+    """One rank process for each device. The processes run test bodies one after another.
+
+    Logical rank r of a test body runs on the process of device ``devices[r]``.
+    """
 
     def __init__(self, torch, size):
         self.size = size
@@ -262,30 +407,39 @@ class RankPool:
         for process in self._processes:
             process.start()
 
-    def run(self, worker, init_method, world_size, args, timeout, output_dir):
-        """Run ``worker`` on ranks 0 to ``world_size - 1``. Return the failure message lines; none means success."""
+    def run(self, worker, init_method, devices, args, timeout, output_dir):
+        """Run ``worker`` on the processes of ``devices``. Return the failure message lines; none means success."""
+        world_size = len(devices)
+        self._devices = list(devices)
         payload = pickle.dumps((worker, init_method, args))
         outputs = [output_dir / f"rank-{rank}.log" for rank in range(world_size)]
-        for rank in range(world_size):
-            self._tasks[rank].put((world_size, list(sys.path), str(outputs[rank]), payload))
+        for rank, device in enumerate(devices):
+            self._tasks[device].put((rank, world_size, list(sys.path), str(outputs[rank]), payload))
         results = self._wait(world_size, time.monotonic() + timeout)
         missing = [rank for rank in range(world_size) if rank not in results]
-        stopped = [rank for rank in missing if self._processes[rank].is_alive()]
+        stopped = [rank for rank in missing if self._process(rank).is_alive()]
         failed = len(stopped) < len(missing) or any(error is not None for error in results.values())
         reason = "after a rank failed" if failed else "at the timeout"
         if stopped:
-            _dump_stacks(self._processes, stopped)
+            _dump_stacks(self._processes, [devices[rank] for rank in stopped])
         _write_output(outputs)
         errors = [results[rank] for rank in sorted(results) if results[rank] is not None]
-        pids = [self._processes[rank].pid for rank in stopped]
-        return _failure_details(errors, stopped, pids, reason, exitcodes=self.exitcodes(range(world_size)))
+        pids = [self._process(rank).pid for rank in stopped]
+        exitcodes = {
+            rank: self._process(rank).exitcode for rank in range(world_size) if not self._process(rank).is_alive()
+        }
+        return _failure_details(errors, stopped, pids, reason, exitcodes=exitcodes)
+
+    def _process(self, rank):
+        """Return the process of logical rank ``rank`` in the current test body."""
+        return self._processes[self._devices[rank]]
 
     def _wait(self, world_size, deadline):
         """Collect the results until each rank has one or exited, the deadline passes, or the grace after a failure ends."""
         results = {}
         grace_started = False
         while True:
-            waiting = [rank for rank in range(world_size) if rank not in results and self._processes[rank].is_alive()]
+            waiting = [rank for rank in range(world_size) if rank not in results and self._process(rank).is_alive()]
             if not waiting:
                 break
             exited = len(results) + len(waiting) < world_size
@@ -312,9 +466,9 @@ class RankPool:
     def pids(self):
         return [process.pid for process in self._processes]
 
-    def exitcodes(self, ranks):
-        """Return the exit codes of the ranks in ``ranks`` that exited."""
-        return {rank: self._processes[rank].exitcode for rank in ranks if not self._processes[rank].is_alive()}
+    def exitcodes(self, devices):
+        """Return the exit codes of the processes of ``devices`` that exited."""
+        return {device: self._processes[device].exitcode for device in devices if not self._processes[device].is_alive()}
 
     def close(self, timeout=10):
         for process, task_queue in zip(self._processes, self._tasks):
@@ -343,7 +497,7 @@ def _write_output(paths):
     sys.stderr.flush()
 
 
-def _serve(rank, parent_pid, task_queue, result_queue):
+def _serve(device, parent_pid, task_queue, result_queue):
     faulthandler.register(signal.SIGUSR1, all_threads=True)
     _exit_with_parent(parent_pid)
     while True:
@@ -355,12 +509,12 @@ def _serve(rank, parent_pid, task_queue, result_queue):
             continue
         if task is None:
             return
-        world_size, parent_path, output_path, payload = task
+        rank, world_size, parent_path, output_path, payload = task
         _redirect_output(output_path)
         sys.path.extend(entry for entry in parent_path if entry not in sys.path)
         saved_environment = dict(os.environ)
         saved_cwd = os.getcwd()
-        _set_rank_environment(rank, world_size)
+        _set_rank_environment(rank, world_size, device)
         error = None
         try:
             worker, init_method, args = pickle.loads(payload)

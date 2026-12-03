@@ -20,6 +20,7 @@ from xfuser.core.distributed.parallel_state import (
 from xfuser.model_executor.models.transformers.transformer_flux import (
     xFuserFlux1Transformer2DWrapper,
 )
+from _spawn import device_of
 
 _CONFIG = dict(
     patch_size=1,
@@ -65,11 +66,11 @@ def _flux_worker(
     text_tokens,
     variant,
 ):
-    torch.cuda.set_device(rank)
+    torch.cuda.set_device(device_of(rank))
     init_distributed_environment(
         rank=rank,
         world_size=world_size,
-        local_rank=rank,
+        local_rank=device_of(rank),
         distributed_init_method=init_method,
     )
     initialize_model_parallel(ring_degree=ring, ulysses_degree=ulysses)
@@ -83,7 +84,7 @@ def _flux_worker(
         get_runtime_state().set_attention_backend("SDPA_EFFICIENT" if ring > 1 else "SDPA")
         get_runtime_state().max_condition_sequence_length = text_tokens
 
-        device = torch.device("cuda", rank)
+        device = torch.device("cuda", device_of(rank))
         torch.manual_seed(0)
         reference = FluxTransformer2DModel(**_CONFIG).to(device).eval()
         parallel = xFuserFlux1Transformer2DWrapper(**_CONFIG).to(device).eval()
